@@ -33,6 +33,26 @@ let reborrow_ashared_loans (span : Meta.span) (loop_id : LoopId.id option)
   in
   let _, absl_id_maps = compute_absl_ids absl in
 
+  (* The freshening below gives embedded symbolic values new IDs, but does
+     not transfer their loan projectors. For a symbolic referent containing
+     borrows keep using the original shared loan. Concrete shared borrows can
+     still be duplicated by allocating fresh shared-borrow instance IDs. *)
+  let has_symbolic_borrows v =
+    let visit =
+      object
+        inherit [_] iter_tvalue
+
+        method! visit_symbolic_value _ sv =
+          if symbolic_value_has_borrows (Some span) ctx sv then
+            raise Utils.Found
+      end
+    in
+    try
+      visit#visit_tvalue () v;
+      false
+    with Utils.Found -> true
+  in
+
   (* Map from the fresh sids to the original symbolic values *)
   let sid_subst = ref [] in
 
@@ -219,7 +239,7 @@ let reborrow_ashared_loans (span : Meta.span) (loop_id : LoopId.id option)
             super#visit_VSharedBorrow env bid sid
         | Some (abs, sv, rty) ->
             (* Check if the region abstraction is frozen *)
-            if not abs.can_end then
+            if (not abs.can_end) && not (has_symbolic_borrows sv) then
               let bid, sid = push_abs_for_shared_value abs sv rty bid sid in
               VSharedBorrow (bid, sid)
             else super#visit_VSharedBorrow env bid sid
