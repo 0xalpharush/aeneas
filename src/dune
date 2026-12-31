@@ -90,6 +90,7 @@
   Meta
   NameMatcher
   Parallel
+  MonoSlice
   PrePasses
   Print
   PrintBase
