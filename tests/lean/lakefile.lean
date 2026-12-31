@@ -44,6 +44,7 @@ package «tests» {}
 @[default_target] lean_lib DynamicSize
 @[default_target] lean_lib FnPtrGeneric
 @[default_target] lean_lib FromTo
+@[default_target] lean_lib FrozenSharedRead
 @[default_target] lean_lib GenericUnitOutput
 @[default_target] lean_lib Hashmap
 @[default_target] lean_lib HigherRankedTraitBounds
@@ -109,6 +110,7 @@ package «tests» {}
 @[default_target] lean_lib Results
 @[default_target] lean_lib RustBorrowCheckIssues
 @[default_target] lean_lib Scalars
+@[default_target] lean_lib SharedFieldFrame
 @[default_target] lean_lib Slices
 @[default_target] lean_lib Static
 @[default_target] lean_lib StepBy
