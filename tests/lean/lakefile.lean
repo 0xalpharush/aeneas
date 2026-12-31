@@ -91,6 +91,7 @@ package «tests» {}
 @[default_target] lean_lib LoopsRec
 @[default_target] lean_lib LoopsSequences
 @[default_target] lean_lib MiniTree
+@[default_target] lean_lib MonoTupleOption
 @[default_target] lean_lib MultiTarget
 @[default_target] lean_lib MutBorrowInSharedBorrow
 @[default_target] lean_lib Names
@@ -122,3 +123,4 @@ package «tests» {}
 @[default_target] lean_lib Vec
 @[default_target] lean_lib VecIter
 @[default_target] lean_lib VecMethods
+@[default_target] lean_lib ZipWriteback

@@ -2373,6 +2373,7 @@ let fix_anon_const_initializers (crate : crate) (f : fun_decl) : fun_decl =
   else f
 
 let apply_passes (crate : crate) : crate =
+  let crate = if !Config.mono_slice then MonoSlice.normalize crate else crate in
   (* Passes that apply to the whole crate *)
   let crate = update_array_default crate in
   let crate = anon_consts_to_calls crate in

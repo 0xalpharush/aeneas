@@ -127,13 +127,17 @@ let run_charon (env : runner_env) (case : Input.t) =
      let full_perm = 0o777 in
      Sys.mkdir env.llbc_dir full_perm);
   let llbc_name = Unix.realpath env.llbc_dir ^ "/" ^ case.name ^ ".llbc" in
+  (* Charon's aeneas preset disables tuple declarations and cannot be used
+     with monomorphization. In that mode tests supply the lowering options. *)
+  let preset =
+    if List.mem "--monomorphize" case.charon_options then []
+    else [ "--preset=aeneas" ]
+  in
   match case.kind with
   | SingleFile ->
       let args =
-        [
-          env.charon_path; "rustc"; "--dest-file"; llbc_name; "--preset=aeneas";
-        ]
-        @ case.charon_options
+        [ env.charon_path; "rustc"; "--dest-file"; llbc_name ]
+        @ preset @ case.charon_options
         @ [
             "--";
             case.path;
@@ -162,13 +166,12 @@ let run_charon (env : runner_env) (case : Input.t) =
           [
             env.charon_path;
             "cargo";
-            "--preset=aeneas";
             "--rustc-arg=--allow=unused";
             "--dest-file";
             llbc_name;
           ]
         in
-        let args = List.append args case.charon_options in
+        let args = args @ preset @ case.charon_options in
         (* Run Charon inside the crate *)
         let old_pwd = Unix.getcwd () in
         Unix.chdir case.path;

@@ -55,6 +55,13 @@ In both cases it supports the same options. Typical options are:
 
 For an up-to-date list of options, see comments in `tests/test_runner/Input.ml`.
 
+For a fully monomorphized test, pass `charon-args=--monomorphize` and
+supply the compatible lowering options explicitly; the runner then omits
+`--preset=aeneas`, which is incompatible with full monomorphization.
+The Lean-only `-mono-slice-iterators` option supports the standard
+`dst.iter_mut().zip(src.iter())` adapter for scalar slices. It does not infer
+lifetimes for arbitrary adapters or user APIs exposing those iterators.
+
 ## `known-failure` tests
 
 There's a special kind of test that doesn't generate backend code: `//@ known-failure` tests. These

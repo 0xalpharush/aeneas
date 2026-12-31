@@ -170,7 +170,14 @@ let builtin_types () : Pure.builtin_type_info list =
                   ]);
          };
        ])
-  @ mk_lean_only lean_builtin_types
+  @ mk_lean_only
+      ((if !Config.mono_slice then
+          [
+            ExtractBuiltinCore.mk_type ~mut_regions:[ 0 ]
+              "aeneas_slice_model::Zip" "core.slice.iter.SliceZip";
+          ]
+        else [])
+      @ lean_builtin_types)
 
 let mk_builtin_types_map () =
   NameMatcherMap.of_list
@@ -877,6 +884,26 @@ let mk_builtin_funs () : (pattern * Pure.builtin_fun_info) list =
                    (false, "rotate_right");
                  ])
              all_int_names)
+      @ (if !Config.mono_slice then
+           [
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::iter"
+               "core.slice.Slice.iter";
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::iter_mut"
+               "core.slice.Slice.iter_mut";
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::new_zip"
+               "core.slice.iter.slice_zip";
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::into_zip"
+               "core.slice.iter.slice_zip_into_iter";
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::next_zip"
+               "core.slice.iter.slice_zip_next";
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::array_to_slice"
+               "Array.to_slice" ~can_fail:false;
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::array_to_slice_mut"
+               "Array.to_slice_mut" ~can_fail:false;
+             ExtractBuiltinCore.mk_fun "aeneas_slice_model::read_array"
+               "Array.index_usize";
+           ]
+         else [])
       @ lean_builtin_funs)
 
 let builtin_funs : unit -> (pattern * Pure.builtin_fun_info) list =

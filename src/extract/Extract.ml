@@ -1263,7 +1263,9 @@ and extract_Lambda (span : Meta.span) (ctx : extraction_ctx) (fmt : F.formatter)
   F.pp_print_space fmt ();
   if backend () = Lean || backend () = Coq then F.pp_print_string fmt "=>"
   else F.pp_print_string fmt "->";
-  F.pp_print_space fmt ();
+  (match (backend (), e.e) with
+  | Lean, Let _ -> F.pp_force_newline fmt ()
+  | _ -> F.pp_print_space fmt ());
   (* Print the body *)
   extract_texpr span ctx fmt ~inside:false ~inside_do:false e;
   (* Close parentheses *)

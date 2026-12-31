@@ -547,4 +547,67 @@ theorem iter.IterMut.loop_updateBody.spec {T : Type _} [Inhabited T]
 
 end core.slice
 
+namespace core.slice.iter
+
+/-- The mixed-slice specialization of [Iterator::zip](https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.zip).
+Only the mutable iterator participates in the backward function. -/
+abbrev SliceZip (A B : Type _) := core.iter.adapters.zip.Zip (IterMut A) (Iter B)
+
+def slice_zip {A B : Type _} (a : IterMut A) (b : Iter B) :
+    Result (SliceZip A B × (SliceZip A B → IterMut A)) :=
+  ok (⟨a, b⟩, fun z => z.fst)
+
+def slice_zip_into_iter {A B : Type _} (z : SliceZip A B) :
+    Result (SliceZip A B × (SliceZip A B → SliceZip A B)) :=
+  ok (z, id)
+
+def slice_zip_next {A B : Type _} (z : SliceZip A B) :
+    Result (Option (A × B) × SliceZip A B × (SliceZip A B → Option (A × B) → SliceZip A B)) := do
+  let (oa, a', back) ← IteratorIterMut.next z.fst
+  match oa with
+  | none => ok (none, ⟨a', z.snd⟩, fun z' _ => ⟨back z'.fst none, z'.snd⟩)
+  | some a =>
+    let (ob, b') ← IteratorSliceIter.next z.snd
+    match ob with
+    | none => ok (none, ⟨a', b'⟩, fun z' _ => ⟨back z'.fst (some a), z'.snd⟩)
+    | some b => ok (some (a,b), ⟨a',b'⟩, fun z' item => ⟨back z'.fst (item.map Prod.fst), z'.snd⟩)
+
+
+/-- An arbitrary later left slice, not the original slice, receives the write.
+The right member of the yielded pair is a read-only copy. -/
+theorem slice_zip_next_yield {A B : Type _} (z : SliceZip A B)
+    (ha : z.fst.i < z.fst.slice.val.length) (hb : z.snd.i < z.snd.slice.val.length) :
+    slice_zip_next z = ok
+      (some (z.fst.slice[z.fst.i], z.snd.slice[z.snd.i]),
+       ⟨{ z.fst with i := z.fst.i + 1 }, { z.snd with i := z.snd.i + 1 }⟩,
+       fun z' item => match item with
+         | none => z'
+         | some (a, _) =>
+           { z' with fst := { z'.fst with slice := z'.fst.slice.setAtNat z.fst.i a } }) := by
+  simp [slice_zip_next,
+    core.slice.iter.IteratorIterMut.next, core.slice.iter.IteratorSliceIter.next, ha, hb]
+  refine ⟨rfl, rfl, ?_⟩
+  funext z' o
+  cases o <;> rfl
+
+theorem slice_zip_next_left_done {A B : Type _} (z : SliceZip A B)
+    (ha : ¬ z.fst.i < z.fst.slice.val.length) :
+    slice_zip_next z = ok (none, z, fun z' _ => z') := by
+  simp [slice_zip_next,
+    core.slice.iter.IteratorIterMut.next, ha]
+
+/-- When the right iterator is exhausted after a left yield, restore the original
+left cell at the saved index, not the next index, in the later iterator. -/
+theorem slice_zip_next_right_done {A B : Type _} (z : SliceZip A B)
+    (ha : z.fst.i < z.fst.slice.val.length) (hb : ¬ z.snd.i < z.snd.slice.val.length) :
+    slice_zip_next z = ok (none,
+       ⟨{ z.fst with i := z.fst.i + 1 }, z.snd⟩,
+       fun z' _ => { z' with fst := { z'.fst with
+         slice := z'.fst.slice.setAtNat z.fst.i z.fst.slice[z.fst.i] } }) := by
+  simp [slice_zip_next,
+    core.slice.iter.IteratorIterMut.next, core.slice.iter.IteratorSliceIter.next, ha, hb]
+  rfl
+
+end core.slice.iter
+
 end Aeneas.Std
