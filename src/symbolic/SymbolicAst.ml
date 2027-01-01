@@ -34,8 +34,13 @@ type mplace =
   | PlaceProjection of mplace * mprojection_elem
 [@@deriving show]
 
+(** Keep the evaluated pointer, not just its signature: two callees with the
+    same type need not compute the same result. *)
+type callee = Direct of fn_ptr_kind | Indirect of tvalue
+[@@deriving show, ord]
+
 type call_id =
-  | Fun of fn_ptr_kind * FunCallId.id
+  | Fun of callee * FunCallId.id
       (** A "regular" function (i.e., a function which is not a primitive
           operation) *)
   | Unop of unop

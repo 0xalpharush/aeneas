@@ -7,8 +7,13 @@ type fmt_env = Print.fmt_env
 
 let call_id_to_string (env : fmt_env) (call_id : call_id) : string =
   match call_id with
-  | Fun (fid, call_id) ->
-      fn_ptr_kind_to_string env fid ^ "@" ^ FunCallId.to_string call_id
+  | Fun (callee, call_id) ->
+      let name =
+        match callee with
+        | Direct fid -> fn_ptr_kind_to_string env fid
+        | Indirect ptr -> Values.tvalue_to_string env ptr
+      in
+      name ^ "@" ^ FunCallId.to_string call_id
   | Unop unop -> unop_to_string env unop
   | Binop binop -> binop_to_string binop
 

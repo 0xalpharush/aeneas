@@ -2332,9 +2332,8 @@ let rec norm_proj_tys_union (span : Meta.span) ?(strict : bool = true)
             };
         } )
     when abi1 = abi2 && is_variadic1 = is_variadic2 ->
-      (* TODO: general case *)
-      [%sanity_check] span (binder_regions1 = []);
-      [%sanity_check] span (binder_regions2 = []);
+      [%sanity_check] span
+        (List.length binder_regions1 = List.length binder_regions2);
       [%sanity_check] span (outlives1 = outlives2);
       let binder_value =
         {
@@ -2346,7 +2345,8 @@ let rec norm_proj_tys_union (span : Meta.span) ?(strict : bool = true)
           is_variadic = is_variadic1;
         }
       in
-      TFnPtr { binder_regions = []; outlives = outlives1; binder_value }
+      TFnPtr
+        { binder_regions = binder_regions1; outlives = outlives1; binder_value }
   | TArray (ty0, len0, _), TArray (ty1, len1, _) ->
       [%sanity_check] span (len0 = len1);
       TArray (norm_proj_tys_union span ~strict ctx ty0 ty1, len0, None)

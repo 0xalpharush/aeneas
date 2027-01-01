@@ -60,7 +60,7 @@ let region_in_set ?(allow_erased = false) (r : region) (rset : region_set) :
   | RLlo _ -> [%craise_opt_span] None "Unexpected Llo region"
   | RVar (Bound _) ->
       [%craise_opt_span] None
-        "region_in_set shouldn't be called on bound regions"
+        "region_in_set should not be called on bound regions"
 
 (** Convert a set of region ids to a set of (free) regions *)
 let region_set_of_region_id_set (rids : RegionId.Set.t) : region_set =
@@ -114,6 +114,9 @@ let ty_regions (ty : ty) : RegionId.Set.t =
         (* Ignore the dyn traits by default *)
         if Config.type_analysis_ignore_dyn then ()
         else super#visit_TDynTrait env tr
+
+      method! visit_TFnPtr _ _ = ()
+      method! visit_TFnDef _ _ = ()
     end
   in
   (* Explore the type *)
@@ -178,6 +181,21 @@ let ty_has_regions_in_pred_aux (infos : TypesAnalysis.type_infos option)
     object
       inherit [_] iter_ty as super
       method! visit_region _ r = if pred r then raise Found
+
+      (* A lifetime quantified by a function type is not in the enclosing
+         value's region set. Keep visiting free lifetimes in the signature. *)
+      method! visit_TFnPtr env binder =
+        let visitor =
+          object
+            inherit [_] iter_ty
+
+            method! visit_region _ =
+              function
+              | RVar (Bound _) -> ()
+              | r -> if pred r then raise Found
+          end
+        in
+        visitor#visit_fun_sig env binder.binder_value
 
       method! visit_TAdt env tref =
         (match infos with
@@ -350,8 +368,18 @@ let ety_has_nested_borrows (span : Meta.span option)
      but it's cleaner if we avoid the problem), we also refresh the existing non-erased
      regions.
   *)
-  let _, fresh_region = RegionId.fresh_stateful_generator () in
-  let _, ty = ty_refresh_regions span fresh_region ty in
+  let ty =
+    match ty with
+    | TFnDef _ ->
+        (* A function item is a ZST. Its erased generic lifetimes describe
+           its signature, not stored references. Do not invent free regions
+           for them; analyze the original item so any actual free regions
+           are still rejected by [TypesAnalysis]. *)
+        ty
+    | _ ->
+        let _, fresh_region = RegionId.fresh_stateful_generator () in
+        snd (ty_refresh_regions span fresh_region ty)
+  in
   let info = TypesAnalysis.analyze_ty span infos ty in
   info.TypesAnalysis.contains_nested_borrows
 
@@ -499,6 +527,9 @@ let raise_if_not_rty_visitor =
       (* Ignore dyn traits by default *)
       if Config.type_analysis_ignore_dyn then ()
       else super#visit_TDynTrait env tr
+
+    method! visit_TFnPtr _ _ = ()
+    method! visit_TFnDef _ _ = ()
   end
 
 (** Return [true] if the type is a region type (i.e., it doesn't contain erased
@@ -661,3 +692,40 @@ let check_non_normalizable_trait_ref_kind (trait_id : trait_ref_kind) : bool =
   match trait_id with
   | BuiltinOrAuto _ -> true
   | _ -> false
+
+(** The initial callback convention represents owned scalar data and flat,
+    universally quantified borrows of it. It has exactly one result channel for
+    a mutable argument. Do not silently erase richer pointer types even when a
+    program only passes or returns one without calling it. *)
+let check_flat_fn_ptr ~instantiated span (binder : fun_sig region_binder) =
+  let sg = binder.binder_value in
+  let rec data = function
+    | TScalar _ -> true
+    | TArray (t, _, _) | TSlice (t, _) -> data t
+    | TAdt { builtin = Some TTuple; generics; _ } ->
+        List.for_all data generics.types
+    | _ -> false
+  in
+  let input = function
+    | TRef (RVar (Bound (0, id)), t, _) ->
+        (instantiated
+        || List.exists
+             (fun (r : region_param) -> r.index = id)
+             binder.binder_regions)
+        && data t
+    | TRef ((RErased | RVar (Free _)), t, _) when instantiated -> data t
+    | ty -> data ty
+  in
+  let mutable_input = function
+    | TRef (_, _, RMut) -> true
+    | _ -> false
+  in
+  [%cassert_opt_span] span
+    (sg.abi = RustcExternAbiRust
+    && (not sg.is_unsafe) && (not sg.is_variadic) && binder.outlives = [])
+    "Unsupported function pointer signature";
+  [%cassert_opt_span] span
+    (data sg.output
+    && List.for_all input sg.inputs
+    && List.length (List.filter mutable_input sg.inputs) <= 1)
+    "Unsupported borrows in function pointer signature"

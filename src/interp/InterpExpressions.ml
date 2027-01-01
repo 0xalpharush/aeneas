@@ -990,6 +990,37 @@ let eval_unary_op_symbolic (config : config) (span : Meta.span) (unop : unop)
             let _ = cast_unsize_to_modified_fields span ctx ty0 ty1 in
             ty1
         | Cast (CastRawPtr tgt_ty), _ -> tgt_ty
+        | ( Cast CastFnDefToFnPtr,
+            TFnDef
+              { binder_regions; outlives; binder_value = { kind; generics } } )
+          -> (
+            match kind with
+            | Fun fid ->
+                let fdecl = ctx_lookup_fun_decl span ctx fid in
+                let subst =
+                  [%add_loc] Substitute.make_subst_from_generics (Some span)
+                    fdecl.generics generics Self
+                in
+                let binder_value =
+                  {
+                    fdecl.signature with
+                    inputs =
+                      List.map
+                        (Substitute.ty_substitute subst)
+                        fdecl.signature.inputs;
+                    output =
+                      Substitute.ty_substitute subst fdecl.signature.output;
+                  }
+                in
+                TFnPtr { binder_regions; outlives; binder_value }
+            | TraitMethod _ ->
+                [%craise] span "Unimplemented: TraitMethod fn ptr cast")
+        | Cast CastFnPtrToUnsafe, TFnPtr binder ->
+            TFnPtr
+              {
+                binder with
+                binder_value = { binder.binder_value with is_unsafe = true };
+              }
         | _ ->
             [%craise] span
               ("Invalid input for unop: " ^ unop_to_string ctx unop ^ " on "

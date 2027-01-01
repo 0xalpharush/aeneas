@@ -132,6 +132,45 @@ and translate_trait_ref_kind (span : Meta.span option)
   | Dyn -> [%craise_opt_span] span "Dynamic trait types are not supported yet"
   | UnknownTrait s -> [%craise_opt_span] span ("Unknown trait found: " ^ s)
 
+(** As in [translate_fn_ptr_ty], the forward call always returns a Result. A
+    backward output with no inputs is just a value. *)
+let fn_ptr_effect_info gid : fun_effect_info =
+  { can_fail = Option.is_none gid; can_diverge = true; is_rec = false }
+
+(** Translate a function pointer type [for<'a, ...> fn(t1, ..., tn) -> out] into
+    a pure arrow type [t1' -> ... -> tn' -> Result out']. Top-level [&mut T]
+    inputs contribute updated values to the result tuple, matching Aeneas's
+    merged forward/backward calling convention. *)
+let translate_fn_ptr_ty span (translate : T.ty -> ty)
+    (binder : T.fun_sig T.region_binder) : ty =
+  (* Locals and instantiated function items may no longer carry the original
+     bound lifetimes. The original type and each indirect call are checked
+     before applying the merged arrow convention. *)
+  [%cassert_opt_span] span
+    ((not !Config.use_fuel) && !Config.simplify_merged_fwd_backs)
+    "Unsupported function pointer configuration";
+  TypesUtils.check_flat_fn_ptr ~instantiated:true span binder;
+  let { T.inputs; output; _ } = binder.binder_value in
+  let fwd_inputs = List.map translate inputs in
+  let back_outputs =
+    List.filter_map
+      (fun (inp : T.ty) ->
+        match inp with
+        | T.TRef (_, inner, RMut) -> Some (translate inner)
+        | _ -> None)
+      inputs
+  in
+  let fwd_out = translate output in
+  let ret_inner =
+    match back_outputs with
+    | [] -> fwd_out
+    | _ ->
+        if Charon.TypesUtils.ty_is_unit output then
+          mk_simpl_tuple_ty back_outputs
+        else mk_simpl_tuple_ty (fwd_out :: back_outputs)
+  in
+  mk_arrows fwd_inputs (mk_result_ty ret_inner)
+
 (** Translate a signature type - TODO: factor out the different translation
     functions *)
 let rec translate_sty (span : Meta.span option) (ty : T.ty) : ty =
@@ -186,8 +225,9 @@ let rec translate_sty (span : Meta.span option) (ty : T.ty) : ty =
         (generics = TypesUtils.empty_generic_args)
         "Unimplemented";
       TTraitType (trait_ref, type_name)
-  | TFnDef _ | TFnPtr _ ->
-      [%craise_opt_span] span "Arrow types are not supported yet"
+  | TFnPtr binder -> translate_fn_ptr_ty span (translate span) binder
+  | TFnDef _ ->
+      [%craise_opt_span] span "FnDef types are not supported in pure signatures"
   | TDynTrait _ ->
       [%craise_opt_span] span "Dynamic trait types are not supported yet"
   | TError _ ->
@@ -394,8 +434,7 @@ let rec translate_fwd_ty (span : Meta.span option) (decls_ctx : C.decls_ctx)
         "Unimplemented";
       let trait_ref = translate_fwd_trait_ref span decls_ctx trait_ref in
       TTraitType (trait_ref, type_name)
-  | TFnDef { binder_regions; binder_value = { kind; generics }; _ } -> (
-      [%cassert_opt_span] span (binder_regions = []) "Unimplemented";
+  | TFnDef { binder_regions = _; binder_value = { kind; generics }; _ } -> (
       let generics = translate_fwd_generic_args span decls_ctx generics in
       match kind with
       | T.Fun fid ->
@@ -419,7 +458,7 @@ let rec translate_fwd_ty (span : Meta.span option) (decls_ctx : C.decls_ctx)
           let subst = make_subst_from_generics sg.generics generics in
           ty_substitute subst sigs.ty
       | T.TraitMethod _ -> [%craise_opt_span] span "Unimplemented")
-  | TFnPtr _ -> [%craise_opt_span] span "Arrow types are not supported yet"
+  | TFnPtr binder -> translate_fn_ptr_ty span translate binder
   | TDynTrait { binder } ->
       let params, _predicates =
         translate_generic_params span binder.binder_params
@@ -536,8 +575,7 @@ and compute_back_ty_num_levels (span : Meta.span option)
           (generics = TypesUtils.empty_generic_args)
           "Unimplemented";
         save_count outer_regions
-    | TFnDef _ | TFnPtr _ ->
-        [%craise_opt_span] span "Arrow types are not supported yet"
+    | TFnDef _ | TFnPtr _ -> save_count outer_regions
     | TDynTrait _ ->
         [%craise_opt_span] span "Dynamic trait types are not supported yet"
     | TError _ ->
@@ -671,8 +709,7 @@ and translate_back_ty_aux (span : Meta.span option) (decls_ctx : C.decls_ctx)
           (generics = TypesUtils.empty_generic_args)
           "Unimplemented";
         stop outer_regions ty
-    | TFnDef _ | TFnPtr _ ->
-        [%craise_opt_span] span "Arrow types are not supported yet"
+    | TFnDef _ | TFnPtr _ -> stop outer_regions ty
     | TDynTrait _ ->
         [%craise_opt_span] span "Dynamic trait types are not supported yet"
     | TError _ ->
@@ -760,9 +797,9 @@ and compute_raw_fun_effect_info (span : Meta.span option)
     [T], which is not unit) rather than the instantiated output (here [()])
     gives the correct behavior. *)
 and translate_inst_fun_sig_to_decomposed_fun_type (span : Meta.span option)
-    (decls_ctx : C.decls_ctx) (fun_id : fn_ptr_kind) (sg : A.inst_fun_sig)
-    (uninst_output : Types.ty) (input_names : string option list) :
-    decomposed_fun_type =
+    (decls_ctx : C.decls_ctx) (fun_id : fn_ptr_kind option)
+    (sg : A.inst_fun_sig) (uninst_output : Types.ty)
+    (input_names : string option list) : decomposed_fun_type =
   [%ltrace
     let ctx = Print.Contexts.decls_ctx_to_fmt_env decls_ctx in
     "- sg.regions_hierarchy: "
@@ -770,7 +807,17 @@ and translate_inst_fun_sig_to_decomposed_fun_type (span : Meta.span option)
     ^ "\n- inst_sg (inputs, output): "
     ^ Print.Values.inst_fun_sig_to_string ctx sg];
 
-  let fun_infos = decls_ctx.fun_ctx.fun_infos in
+  let effects gid =
+    match fun_id with
+    | Some fid ->
+        compute_raw_fun_effect_info span decls_ctx.fun_ctx.fun_infos fid gid
+    | None -> fn_ptr_effect_info gid
+  in
+  let name pctx =
+    match fun_id with
+    | Some fid -> PrintPure.regular_fun_id_to_string pctx (FromLlbc (fid, None))
+    | None -> "function pointer"
+  in
 
   (* We need an evaluation context to normalize the types (to normalize the
      associated types, etc. - for instance it may happen that the types
@@ -778,9 +825,7 @@ and translate_inst_fun_sig_to_decomposed_fun_type (span : Meta.span option)
      is a known impl). *)
 
   (* Is the forward function stateful, and can it fail? *)
-  let fwd_effect_info =
-    compute_raw_fun_effect_info span fun_infos fun_id None
-  in
+  let fwd_effect_info = effects None in
   (* Compute the forward inputs *)
   let fwd_inputs = List.map (translate_fwd_ty span decls_ctx) sg.inputs in
   (* Compute the backward output, without the effect information *)
@@ -891,8 +936,7 @@ and translate_inst_fun_sig_to_decomposed_fun_type (span : Meta.span option)
                 ty)
           inputs
       in
-      "translate_back_inputs_for_gid:" ^ "\n- function:"
-      ^ PrintPure.regular_fun_id_to_string pctx (FromLlbc (fun_id, None))
+      "translate_back_inputs_for_gid:" ^ "\n- function:" ^ name pctx
       ^ "\n- gid: "
       ^ RegionGroupId.to_string gid
       ^ "\n- output: " ^ output ^ "\n- back inputs: " ^ inputs];
@@ -925,8 +969,7 @@ and translate_inst_fun_sig_to_decomposed_fun_type (span : Meta.span option)
                 ty)
           outputs
       in
-      "compute_back_outputs_for_gid:" ^ "\n- function:"
-      ^ PrintPure.regular_fun_id_to_string pctx (FromLlbc (fun_id, None))
+      "compute_back_outputs_for_gid:" ^ "\n- function:" ^ name pctx
       ^ "\n- gid: "
       ^ RegionGroupId.to_string gid
       ^ "\n- inputs: " ^ inputs ^ "\n- back outputs: " ^ outputs];
@@ -935,9 +978,7 @@ and translate_inst_fun_sig_to_decomposed_fun_type (span : Meta.span option)
   let compute_back_info_for_group (rg : T.region_group) :
       RegionGroupId.id * back_sg_info =
     let gid = rg.id in
-    let back_effect_info =
-      compute_raw_fun_effect_info span fun_infos fun_id (Some gid)
-    in
+    let back_effect_info = effects (Some gid) in
     let inputs = translate_back_inputs_for_gid gid in
     (* We consider a backward function as stateful and potentially failing
        **only if it has inputs** (for the "potentially failing": if it has
@@ -1041,8 +1082,8 @@ and translate_fun_sigs (span : span option) (decls_ctx : C.decls_ctx)
   let fun_ty =
     (* Here the signature is not instantiated, so the uninstantiated output is
        simply the signature's output. *)
-    translate_inst_fun_sig_to_decomposed_fun_type span decls_ctx fun_id inst_sg
-      inst_sg.output input_names
+    translate_inst_fun_sig_to_decomposed_fun_type span decls_ctx (Some fun_id)
+      inst_sg inst_sg.output input_names
   in
   let dsg =
     { generics; llbc_generics = sg.item_binder_params; preds; fun_ty }
