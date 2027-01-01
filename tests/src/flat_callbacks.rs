@@ -51,8 +51,18 @@ pub fn checked(add: u32) -> (u32, u32) {
     let old = through(update, &mut state, add);
     (old, state)
 }
+// The recursive call stays direct. Both taking a pointer to a different
+// function here and passing this function as a callback elsewhere are valid.
+fn sum(n: u32) -> u32 {
+    if n == 0 {
+        2
+    } else {
+        by_value(identity, n) + sum(n - 1)
+    }
+}
 #[verify::test]
 pub fn check() {
+    assert!(by_value(sum, 3) == 8);
     assert!(by_value(identity, 23) == 23);
     let (old, state) = checked(4);
     assert!(old == 9 && state == 13);

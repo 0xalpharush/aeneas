@@ -1,0 +1,5 @@
+[[92mInfo[39m ] Imported: tests/llbc/flat_callback_address.llbc
+[[91mError[39m] Comparing function pointer addresses is not supported
+Source: 'tests/src/flat_callback_address.rs', lines 7:4-7:10
+Compiler source: interp/InterpExpressions.ml, line 1249
+

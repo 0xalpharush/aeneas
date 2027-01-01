@@ -1237,6 +1237,17 @@ let eval_binary_op (config : config) (span : Meta.span) (binop : binop)
     (tvalue, eval_error) result
     * eval_ctx
     * (SymbolicAst.expr -> SymbolicAst.expr) =
+  (* The interpreter models a callback's behaviour, not its code address.
+     Neither structural nor extensional equality implements Rust pointer identity. *)
+  let lhs_ty =
+    match op1 with
+    | Copy (p, _) | Move p | Read p -> p.ty
+    | Constant c -> c.ty
+  in
+  (match lhs_ty with
+  | TFnPtr _ ->
+      [%craise] span "Comparing function pointer addresses is not supported"
+  | _ -> ());
   match config.mode with
   | ConcreteMode -> eval_binary_op_concrete config span binop op1 op2 ctx
   | SymbolicMode -> eval_binary_op_symbolic config span binop op1 op2 ctx

@@ -109,25 +109,39 @@ def through
 def checked (add : Std.U32) : Result (Std.U32 × Std.U32) := do
   through (update) 9#u32 add
 
+/-- [flat_callbacks::sum]:
+    Source: 'tests/src/flat_callbacks.rs', lines 56:0-62:1 -/
+def sum (n : Std.U32) : Result Std.U32 := do
+  if n = 0#u32
+  then ok 2#u32
+  else
+    let i ← by_value (identity) n
+    let i1 ← n - 1#u32
+    let i2 ← sum i1
+    i + i2
+partial_fixpoint
+
 /-- [flat_callbacks::check]:
-    Source: 'tests/src/flat_callbacks.rs', lines 55:0-63:1
+    Source: 'tests/src/flat_callbacks.rs', lines 64:0-73:1
     Visibility: public -/
 def check : Result Unit := do
-  let i ← by_value (identity) 23#u32
-  massert (i = 23#u32)
+  let i ← by_value (sum) 3#u32
+  massert (i = 8#u32)
+  let i1 ← by_value (identity) 23#u32
+  massert (i1 = 23#u32)
   let (old, state) ← checked 4#u32
   massert (old = 9#u32)
   massert (state = 13#u32)
   let a ← run true
   let b ← run false
-  let i1 ← Array.index_usize a 0#usize
-  massert (i1 = 2#u32)
-  let i2 ← Array.index_usize a 1#usize
-  massert (i2 = 5#u32)
-  let i3 ← Array.index_usize b 0#usize
-  massert (i3 = 7#u32)
-  let i4 ← Array.index_usize b 1#usize
-  massert (i4 = 11#u32)
+  let i2 ← Array.index_usize a 0#usize
+  massert (i2 = 2#u32)
+  let i3 ← Array.index_usize a 1#usize
+  massert (i3 = 5#u32)
+  let i4 ← Array.index_usize b 0#usize
+  massert (i4 = 7#u32)
+  let i5 ← Array.index_usize b 1#usize
+  massert (i5 = 11#u32)
   ok ()
 
 /- Unit test for [flat_callbacks::check] -/

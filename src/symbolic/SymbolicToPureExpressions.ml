@@ -394,9 +394,26 @@ and translate_function_call (call : S.call) (e : S.expr) (ctx : bs_ctx) : texpr
   | S.Unop (Cast (CastFnDefToFnPtr | CastFnPtrToUnsafe)) ->
       let arg =
         match call.args with
-        | [ arg ] -> tvalue_to_texpr ctx call.ctx arg
+        | [ arg ] -> arg
         | _ -> [%internal_error] ctx.span
       in
+      (* A direct recursive call is visible to Lean's fixpoint checker. Passing
+         the recursive function as a value to another function is not. Check
+         the dependency group before erasing the function item to an arrow. *)
+      (match arg.ty with
+      | TFnDef { binder_value = { kind = Fun id; _ }; _ }
+        when Config.backend () = Lean -> (
+          match
+            T.FunDeclId.Map.find_opt ctx.fun_decl.def_id
+              ctx.decls_ctx.fun_ctx.fun_decls_groups
+          with
+          | Some (RecGroup ids) when List.mem id ids ->
+              [%craise] call.span
+                "Taking a function pointer to a member of the current \
+                 recursive group is not supported"
+          | _ -> ())
+      | _ -> ());
+      let arg = tvalue_to_texpr ctx call.ctx arg in
       let dest_mplace =
         translate_opt_mplace (Some call.span) ctx.decls_ctx call.dest_place
       in
