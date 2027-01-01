@@ -1336,7 +1336,10 @@ let ctx_has_borrows_in_shared_loans_of_non_frozen_abs (ctx : eval_ctx) : bool =
   let has_borrows =
     object
       inherit [_] iter_tvalue
-      method! visit_borrow_content _ _ = raise Found
+      method! visit_borrow_content _ bc =
+        match bc with
+        | VMutBorrow _ | VReservedMutBorrow _ -> raise Found
+        | VSharedBorrow _ -> ()
     end
   in
   let visitor =
