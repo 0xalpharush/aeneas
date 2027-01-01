@@ -1206,6 +1206,48 @@ let lookup_intersecting_aproj_borrows_opt (span : Meta.span)
   if shared_projs = [] && non_shared_projs = [] then None
   else Some { shared_projs; non_shared_projs }
 
+(** Return [true] only with a structural witness: every possible variant is an
+    inspectable aggregate of scalars and shallow shared references, and no
+    reference field belongs to both projections. Compare the instantiated
+    fields, not just the declared lifetime parameters (shared referents may
+    alias). A recursive declaration, opaque payload, or unsupported constructor
+    falls back to the existing outlives handling. *)
+let flat_shared_frame span ctx left right a b =
+  let rec fields below_ref seen a b =
+    let all xs ys =
+      List.length xs = List.length ys
+      && List.for_all2 (fields below_ref seen) xs ys
+    in
+    match (a, b) with
+    | TScalar x, TScalar y -> x = y
+    | TRef (r, x, RShared), TRef (s, y, RShared) ->
+        (not below_ref)
+        && (not (region_in_set r left && region_in_set s right))
+        && fields true seen x y
+    | TArray (x, n, _), TArray (y, m, _) when n = m -> fields below_ref seen x y
+    | TSlice (x, _), TSlice (y, _) -> fields below_ref seen x y
+    | TAdt x, TAdt y when x.builtin = Some TTuple && y.builtin = Some TTuple ->
+        all x.generics.types y.generics.types
+    | TAdt x, TAdt y
+      when x.builtin = None && y.builtin = None && x.id = y.id
+           && not (TypeDeclId.TreeSet.mem x.id seen) -> (
+        let d = ctx_lookup_type_decl span ctx x.id in
+        match d.kind with
+        | Struct _ | Enum _ ->
+            let variants g =
+              Substitute.type_decl_get_instantiated_variants_fields_types span d
+                g
+            in
+            let seen = TypeDeclId.TreeSet.add x.id seen in
+            List.for_all2
+              (fun (vx, xs) (vy, ys) ->
+                vx = vy && List.for_all2 (fields below_ref seen) xs ys)
+              (variants x.generics) (variants y.generics)
+        | _ -> false)
+    | _ -> false
+  in
+  fields false TypeDeclId.TreeSet.empty a b
+
 (** Similar to {!lookup_intersecting_aproj_borrows_opt}, but updates the values.
 
     This is a helper function: **it might break invariants**.
@@ -1288,7 +1330,12 @@ let update_intersecting_aproj_borrows (span : Meta.span)
             abs1 {'b} { AProjLoans (s0 : Pair<'a, 'b>) [] }
           ]}
       *)
-      let intersects_outlive = include_outlive && not intersects_owned in
+      let intersects_outlive =
+        include_outlive && (not intersects_owned)
+        && not
+             (flat_shared_frame span ctx proj_regions abs.regions.owned
+                proj.proj_ty proj'_ty)
+      in
       let intersects_owned = include_owned && intersects_owned in
       let intersects = intersects_owned || intersects_outlive in
       if intersects then if is_shared then add_shared () else set_non_shared ();
@@ -1463,9 +1510,15 @@ let update_intersecting_aproj_loans (span : Meta.span)
                   abs.regions.owned aproj_loans.proj.proj_ty
               in
 
-              let outlive = include_outlive && not owned in
+              let outlive =
+                include_outlive && (not owned)
+                && not
+                     (flat_shared_frame span ctx proj_regions abs.regions.owned
+                        proj.proj_ty aproj_loans.proj.proj_ty)
+              in
               let owned = include_owned && owned in
-              update ~owned ~outlive abs aproj_loans
+              if owned || outlive then update ~owned ~outlive abs aproj_loans
+              else super#visit_aproj (Some abs) sproj
             else super#visit_aproj (Some abs) sproj
 
       method! visit_eproj abs sproj =
@@ -1480,9 +1533,16 @@ let update_intersecting_aproj_loans (span : Meta.span)
                   abs.regions.owned aproj_loans.proj.proj_ty
               in
 
-              let outlive = include_outlive && not owned in
+              let outlive =
+                include_outlive && (not owned)
+                && not
+                     (flat_shared_frame span ctx proj_regions abs.regions.owned
+                        proj.proj_ty aproj_loans.proj.proj_ty)
+              in
               let owned = include_owned && owned in
-              update_evalue ~owned ~outlive abs aproj_loans
+              if owned || outlive then
+                update_evalue ~owned ~outlive abs aproj_loans
+              else super#visit_eproj (Some abs) sproj
             else super#visit_eproj (Some abs) sproj
     end
   in
