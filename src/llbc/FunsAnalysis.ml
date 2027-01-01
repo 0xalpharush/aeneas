@@ -179,9 +179,9 @@ let analyze_module (m : crate) (funs_map : fun_decl FunDecls.t) :
           method! visit_Call env call dest on_unwind =
             (match call.func with
             | FnOpDynamic _ ->
-                (* Ignoring this: we lookup the called function upon creating
-                   the closure *)
-                ()
+                (* The pointer may have come from an argument or a call. *)
+                self#may_fail true;
+                can_diverge := true
             | FnOpRegular func -> (
                 match func.kind with
                 | Fun id -> self#visit_fid env id

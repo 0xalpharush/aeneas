@@ -341,7 +341,22 @@ let rec match_types (span : Meta.span) ~(recover : bool) (ctx0 : eval_ctx)
         "Not the same raw pointer types";
       let ty = match_rec ty0 ty1 in
       TRawPtr (ty, rk0)
-  | TDynTrait _, TDynTrait _ | TFnPtr _, TFnPtr _ | TFnDef _, TFnDef _ ->
+  | (TFnPtr _, TFnPtr _ | TFnDef _, TFnDef _)
+    when ty0 = ty1
+         && not
+              (ty_has_regions_in_pred ctx0.type_ctx.type_infos
+                 (function
+                   | RVar (Bound (0, _)) | RErased -> false
+                   | _ -> true)
+                 ty0) ->
+      (* Closed, identical pointer and item types need no region substitution.
+         The caller still matches the identities of the symbolic values. *)
+      ty0
+  | TFnPtr _, TFnPtr _ | TFnDef _, TFnDef _ ->
+      [%craise_recover] recover span
+        ("Cannot match function types: " ^ ty_to_string ctx0 ty0 ^ " and "
+       ^ ty_to_string ctx1 ty1)
+  | TDynTrait _, TDynTrait _ ->
       [%craise_recover] recover span "Not implemented yet"
   | TPtrMetadata ty0, TPtrMetadata ty1 ->
       let ty = match_rec ty0 ty1 in

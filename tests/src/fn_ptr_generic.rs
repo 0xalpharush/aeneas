@@ -1,8 +1,8 @@
 //@ [!lean] skip
 //! Generic code instantiated with function items (extracted as `A → Result B`).
 //!
-//! Note: function pointer types (`fn(u8) -> u8`) are not supported by Aeneas;
-//! we use function items instead.
+//! This fixture uses function items through the `Fn` trait; indirect calls
+//! through function pointers are tested separately in `flat_callbacks.rs`.
 
 fn incr(x: u8) -> u8 {
     x + 1

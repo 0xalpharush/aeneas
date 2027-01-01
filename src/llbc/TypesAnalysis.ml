@@ -487,34 +487,62 @@ let analyze_full_ty (span : Meta.span option) (updated : bool ref)
         { ty_info with mut_regions }
     | TFnPtr fn_sig ->
         let { Types.inputs; output; _ } = fn_sig.binder_value in
-        (* Just dive into the arrow *)
-        let ty_info =
-          List.fold_left
-            (fun ty_info ty -> analyze span expl_info ty_info ty)
-            ty_info inputs
-        in
-        analyze span expl_info ty_info output
-    | TFnDef { binder_regions; binder_value = { kind = _; generics }; _ } ->
-        (* For now we check that there are no regions anywhere.
+        if fn_sig.binder_regions <> [] then
+          (* A higher-ranked function pointer value itself owns no borrows
+             from its environment unless free outer regions appear in its
+             signature. *)
+          let has_free_region (ty : ty) =
+            let visitor =
+              object
+                inherit [_] iter_ty
 
-           TODO: the best would be to open all binders and then do a sanity
-           check (probably that no region bound at the level of the signature
-           is outlived by a locally bound region).
-         *)
-        [%cassert_opt_span] span (binder_regions = []) "Unimplemented";
+                method! visit_region _ r =
+                  match r with
+                  | RVar (Free _) -> raise Utils.Found
+                  | _ -> ()
+              end
+            in
+            try
+              visitor#visit_ty () ty;
+              false
+            with Utils.Found -> true
+          in
+          if List.exists has_free_region (output :: inputs) then
+            let ty_info =
+              List.fold_left
+                (fun ty_info ty -> analyze span expl_info ty_info ty)
+                ty_info inputs
+            in
+            analyze span expl_info ty_info output
+          else ty_info
+        else
+          (* Just dive into the arrow *)
+          let ty_info =
+            List.fold_left
+              (fun ty_info ty -> analyze span expl_info ty_info ty)
+              ty_info inputs
+          in
+          analyze span expl_info ty_info output
+    | TFnDef { binder_regions = _; binder_value = { kind = _; generics }; _ } ->
+        (* Allow locally bound / erased / static / body regions in fn items;
+           only reject free outer regions. *)
         let visitor =
           object
             inherit [_] iter_ty
-            method! visit_region _ _ = raise Utils.Found
+
+            method! visit_region _ r =
+              match r with
+              | RVar (Free _) -> raise Utils.Found
+              | _ -> ()
           end
         in
-        let has_regions =
+        let has_free_regions =
           try
             visitor#visit_generic_args () generics;
             false
           with Utils.Found -> true
         in
-        [%cassert_opt_span] span (not has_regions) "Unimplemented";
+        [%cassert_opt_span] span (not has_free_regions) "Unimplemented";
         ty_info
     | TError _ ->
         [%craise_opt_span] span "Found type error in the output of charon"

@@ -1,0 +1,5 @@
+[[92mInfo[39m ] Imported: tests/llbc/flat_callback_mutual.llbc
+[[91mError[39m] Taking a function pointer to a member of the current recursive group is not supported
+Source: 'tests/src/flat_callback_mutual.rs', lines 12:15-12:18
+Compiler source: symbolic/SymbolicToPureExpressions.ml, line 411
+

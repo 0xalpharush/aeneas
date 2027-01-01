@@ -44,6 +44,7 @@ type type_ctx = {
 [@@deriving show]
 
 type fun_ctx = {
+  fun_decls_groups : fun_declaration_group FunDeclId.Map.t;
   fun_decls : fun_decl Charon.GAstUtils.FunDecls.t;
       (** Copy of the declarations in the crate *)
   fun_infos : FunsAnalysis.modules_funs_info;

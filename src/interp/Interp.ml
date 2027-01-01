@@ -56,7 +56,7 @@ let compute_contexts (crate : crate) : decls_ctx =
   let fmt_env : Print.fmt_env = Charon.Print.crate_to_fmt_env crate in
 
   (* Split the declaration groups between the declaration kinds (types, functions, etc.) *)
-  let type_decls_groups, _, _, _, _, mixed_groups =
+  let type_decls_groups, fun_decls_groups, _, _, _, mixed_groups =
     split_declarations_to_group_maps declarations
   in
   (* Check if there are mixed groups: if there are, we report an error
@@ -164,7 +164,7 @@ let compute_contexts (crate : crate) : decls_ctx =
       fun_decls
   in
   let fun_infos = FunsAnalysis.analyze_module crate fun_decls in
-  let fun_ctx = { fun_decls; fun_infos; to_extract } in
+  let fun_ctx = { fun_decls_groups; fun_decls; fun_infos; to_extract } in
 
   let global_decls_to_extract =
     GlobalDecls.filter

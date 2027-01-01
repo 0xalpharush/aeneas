@@ -457,7 +457,7 @@ let create_push_abstractions_from_abs_region_groups
   List.fold_left insert_abs ctx (List.combine rg_ids empty_absl)
 
 type symbolic_fun_call_inst = {
-  call_kind : fn_ptr_kind;
+  call_kind : SA.callee;
   call_generics : generic_args;
   call_span : Meta.span;
   call_sig : bound_fun_sig;
@@ -465,7 +465,7 @@ type symbolic_fun_call_inst = {
 }
 
 let mk_symbolic_fun_call_inst (span : Meta.span) (ctx : eval_ctx)
-    ~(call_kind : fn_ptr_kind) ~(call_generics : generic_args)
+    ~(call_kind : SA.callee) ~(call_generics : generic_args)
     ~(call_span : Meta.span) ~(inst_generics : generic_args)
     ~(tr_self : trait_ref_kind) (signature : bound_fun_sig) :
     symbolic_fun_call_inst =
@@ -544,7 +544,7 @@ let eval_function_call_symbolic_inst (span : Meta.span) (func : fn_ptr)
       (* Lookup the declaration *)
       let def = ctx_lookup_fun_decl span ctx fid in
       let signature = bound_fun_sig_of_decl def in
-      mk_symbolic_fun_call_inst span ctx ~call_kind:func.kind
+      mk_symbolic_fun_call_inst span ctx ~call_kind:(SA.Direct func.kind)
         ~call_generics:func.generics ~call_span:def.item_meta.span
         ~inst_generics:func.generics ~tr_self signature
   | TraitMethod (trait_ref, method_id) ->
@@ -571,9 +571,54 @@ let eval_function_call_symbolic_inst (span : Meta.span) (func : fn_ptr)
       let inst_generics =
         concat_generic_args trait_decl_ref.generics func.generics
       in
-      mk_symbolic_fun_call_inst span ctx ~call_kind:func.kind
+      mk_symbolic_fun_call_inst span ctx ~call_kind:(SA.Direct func.kind)
         ~call_generics:func.generics ~call_span:meth.item_meta.span
         ~inst_generics ~tr_self signature
+
+(** Open a Rust fn pointer's late-bound regions as item parameters. The operand
+    retains the binder even though runtime values have erased types. Reuse
+    ordinary signature instantiation so a call gets fresh regions and the same
+    abstraction/loan checks as a direct call. *)
+let instantiate_fn_ptr_call (span : Meta.span) (ctx : eval_ctx) (op : operand)
+    (args : region_args) (ptr : tvalue) : symbolic_fun_call_inst =
+  let ty =
+    match op with
+    | Copy (p, _) | Move p | Read p -> p.ty
+    | Constant c -> c.ty
+  in
+  [%sanity_check] span (Subst.erase_regions ty = ptr.ty);
+  let binder =
+    match ty with
+    | TFnPtr binder -> binder
+    | _ -> [%craise] span "Expected a function pointer"
+  in
+  let sg = binder.binder_value in
+  [%cassert] span
+    ((not !Config.use_fuel)
+    && !Config.simplify_merged_fwd_backs
+    && List.length binder.binder_regions = List.length args.regions)
+    "Unsupported function pointer configuration";
+  TypesUtils.check_flat_fn_ptr ~instantiated:false (Some span) binder;
+  let params =
+    {
+      empty_generic_params with
+      regions = binder.binder_regions;
+      types = ctx.type_vars;
+      const_generics = ctx.const_generic_vars;
+    }
+  in
+  let subst = Subst.subst_remove_binder_zero Subst.empty_free_sb_subst in
+  let signature =
+    {
+      item_binder_params = params;
+      item_binder_value = Subst.st_substitute_visitor#visit_fun_sig subst sg;
+    }
+  in
+  let generics = generic_args_of_params (Some span) params in
+  mk_symbolic_fun_call_inst span ctx ~call_kind:(SA.Indirect ptr)
+    ~call_generics:empty_generic_args ~call_span:span
+    ~inst_generics:{ generics with regions = args.regions }
+    ~tr_self:Self signature
 
 (** Helper: introduce a fresh symbolic value for a global.
 
@@ -1246,7 +1291,12 @@ and eval_function_call_symbolic (config : config) (span : Meta.span)
     (call : call) (dest : place) : stl_cm_fun =
  fun ctx ->
   match call.func with
-  | FnOpDynamic _ -> [%craise] span "Function pointers are not supported yet"
+  | FnOpDynamic (op, regions) ->
+      let ptr, ctx, cc = eval_operand config span op ctx in
+      let info = instantiate_fn_ptr_call span ctx op regions ptr in
+      comp cc
+        (eval_function_call_symbolic_from_inst_sig config info call.args dest
+           ctx)
   | FnOpRegular func ->
       [%ltrace
         "function call:\n- call: " ^ call_to_string ctx call ^ "\n- fn_ptr : "
@@ -1375,7 +1425,9 @@ and eval_function_call_symbolic_from_inst_sig (config : config)
     (call_info.call_inst_sig.output :: call_info.call_inst_sig.inputs);
   [%ltrace
     "- fid: "
-    ^ fn_ptr_kind_to_string ctx fid
+    ^ (match fid with
+      | SA.Direct id -> fn_ptr_kind_to_string ctx id
+      | SA.Indirect ptr -> tvalue_to_string ctx ptr)
     ^ "\n- inst_sg:\n"
     ^ inst_fun_sig_to_string ctx inst_sg
     ^ "\n- call.generics:\n"

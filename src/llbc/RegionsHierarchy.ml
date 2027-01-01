@@ -289,34 +289,31 @@ let compute_regions_hierarchy_for_sig (span : Meta.span option) (crate : crate)
         (* We have nothing to do *)
         ()
     | TFnPtr binder ->
-        (* TODO: *)
-        [%cassert_opt_span] span
-          (binder.binder_regions = [])
-          "We don't support arrow types with locally quantified regions";
-        (* We can ignore the outer regions *)
+        (* Locally bound regions are ignored by [add_edge]; explore any free
+           regions in the arrow inputs/output without outer region constraints. *)
         let { Types.inputs; output; _ } = binder.binder_value in
         List.iter (explore_ty []) (output :: inputs)
-    | TFnDef { binder_regions; binder_value = { kind = _; generics }; _ } ->
-        (* For now we check that there are no regions anywhere.
-
-           TODO: the best would be to open all binders and then do a sanity
-           check (probably that no region bound at the level of the signature
-           is outlived by a locally bound region).
-         *)
-        [%cassert_opt_span] span (binder_regions = []) "Unimplemented";
+    | TFnDef { binder_regions = _; binder_value = { kind = _; generics }; _ } ->
+        (* Locally bound / erased / static regions do not participate in the
+           outer signature's region hierarchy; reject only free outer regions
+           for now. *)
         let visitor =
           object
             inherit [_] iter_ty
-            method! visit_region _ _ = raise Utils.Found
+
+            method! visit_region _ r =
+              match r with
+              | RVar (Free _) -> raise Utils.Found
+              | _ -> ()
           end
         in
-        let has_regions =
+        let has_free_regions =
           try
             visitor#visit_generic_args () generics;
             false
           with Utils.Found -> true
         in
-        [%cassert_opt_span] span (not has_regions) "Unimplemented";
+        [%cassert_opt_span] span (not has_free_regions) "Unimplemented";
         ()
     | TDynTrait _ ->
         [%cassert_opt_span] span Config.type_analysis_ignore_dyn "Unimplemented"

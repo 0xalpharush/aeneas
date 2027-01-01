@@ -2469,6 +2469,28 @@ let apply_passes (crate : crate) : crate =
   let crate = filter_marker_traits crate in
   let crate = filter_type_aliases crate in
   let crate = remove_vtables crate in
+  (* Check declarations that will be translated, not Charon's synthetic
+     vtables. Their signatures still carry the original region binders even
+     after body regions have been erased. A pointer that is only forwarded
+     must not silently acquire an unsupported return/writeback convention. *)
+  let callbacks =
+    object
+      inherit [_] iter_crate
+
+      method! visit_TFnPtr span binder =
+        TypesUtils.check_flat_fn_ptr ~instantiated:false (Some span) binder
+    end
+  in
+  FunDecls.iter
+    (fun _ (f : fun_decl) ->
+      if f.item_meta.is_local then
+        callbacks#visit_fun_sig f.item_meta.span f.signature)
+    crate.fun_decls;
+  TypeDecls.iter
+    (fun _ (d : type_decl) ->
+      if d.item_meta.is_local then
+        callbacks#visit_type_decl_kind d.item_meta.span d.kind)
+    crate.type_decls;
   let crate = rename_type_vars crate in
   let crate = simplify_trait_calls crate in
   [%ltrace "After pre-passes:\n" ^ Print.crate_to_string crate ^ "\n"];

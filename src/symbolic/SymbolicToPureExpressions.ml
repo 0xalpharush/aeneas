@@ -391,6 +391,36 @@ and translate_function_call (call : S.call) (e : S.expr) (ctx : bs_ctx) : texpr
         | _ -> [%internal_error] ctx.span
       in
       translate_cast_unsize call e ty0 ty1 ctx
+  | S.Unop (Cast (CastFnDefToFnPtr | CastFnPtrToUnsafe)) ->
+      let arg =
+        match call.args with
+        | [ arg ] -> arg
+        | _ -> [%internal_error] ctx.span
+      in
+      (* A direct recursive call is visible to Lean's fixpoint checker. Passing
+         the recursive function as a value to another function is not. Check
+         the dependency group before erasing the function item to an arrow. *)
+      (match arg.ty with
+      | TFnDef { binder_value = { kind = Fun id; _ }; _ }
+        when Config.backend () = Lean -> (
+          match
+            T.FunDeclId.Map.find_opt ctx.fun_decl.def_id
+              ctx.decls_ctx.fun_ctx.fun_decls_groups
+          with
+          | Some (RecGroup ids) when List.mem id ids ->
+              [%craise] call.span
+                "Taking a function pointer to a member of the current \
+                 recursive group is not supported"
+          | _ -> ())
+      | _ -> ());
+      let arg = tvalue_to_texpr ctx call.ctx arg in
+      let dest_mplace =
+        translate_opt_mplace (Some call.span) ctx.decls_ctx call.dest_place
+      in
+      let ctx, dest = fresh_var_for_symbolic_value call.dest ctx in
+      let dest = mk_tpat_from_fvar dest_mplace dest in
+      let next_e = translate_expr e ctx in
+      [%add_loc] mk_closed_checked_let ctx false dest arg next_e
   | _ -> translate_function_call_aux call e ctx
 
 (** Handle the function call cases which are not unsized casts *)
@@ -418,15 +448,21 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
   in
   (* Retrieve the function id, and register the function call in the context
      if necessary. *)
-  let ctx, fun_id, effect_info, args, back_funs, dest_v =
+  let ctx, callee, effect_info, args, back_funs, dest_v =
     match call.call_id with
-    | S.Fun (fid, call_id) ->
-        (* Regular function call *)
-        let fid_t = translate_fn_ptr_kind ctx fid in
-        let func = Fun (FromLlbc (fid_t, None)) in
-        (* Retrieve the effect information about this function (can fail,
-         * takes a state as input, etc.) *)
-        let effect_info = get_fun_effect_info ctx fid_t None in
+    | S.Fun (callee, call_id) ->
+        let fid_t, func, effect_info =
+          match callee with
+          | S.Direct fid ->
+              let id = translate_fn_ptr_kind ctx fid in
+              ( Some id,
+                `Named (Fun (FromLlbc (id, None))),
+                get_fun_effect_info ctx id None )
+          | S.Indirect ptr ->
+              ( None,
+                `Pointer (tvalue_to_texpr ctx call.ctx ptr),
+                fn_ptr_effect_info None )
+        in
         (* Generate the variables for the backward functions returned by the forward
            function. *)
         let ctx, ignore_fwd_output, back_funs =
@@ -449,12 +485,13 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
           (* Compute a proper basename for the variables *)
           let back_fun_name =
             let name =
-              match fid with
-              | Fun fid ->
+              match callee with
+              | S.Indirect _ -> "ptr"
+              | S.Direct (Fun fid) ->
                   compute_back_fun_name ctx
                     (Charon.GAstUtils.FunDecls.find fid
                        ctx.fun_ctx.llbc_fun_decls)
-              | TraitMethod (trait_ref, method_id) ->
+              | S.Direct (TraitMethod (trait_ref, method_id)) ->
                   Charon.GAstUtils.get_method_name ctx.decls_ctx.crate
                     trait_ref.trait_decl_ref.id method_id
             in
@@ -553,7 +590,7 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
             in
             let ctx, dest = fresh_var_for_symbolic_value call.dest ctx in
             let dest = mk_tpat_from_fvar dest_mplace dest in
-            (ctx, Unop (Not ty), effect_info, args, [], dest)
+            (ctx, `Named (Unop (Not ty)), effect_info, args, [], dest)
         | _ -> [%craise] ctx.span "Unreachable")
     | S.Unop (E.Neg overflow) -> (
         match args with
@@ -570,7 +607,7 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
             in
             let ctx, dest = fresh_var_for_symbolic_value call.dest ctx in
             let dest = mk_tpat_from_fvar dest_mplace dest in
-            (ctx, Unop (Neg int_ty), effect_info, args, [], dest)
+            (ctx, `Named (Unop (Neg int_ty)), effect_info, args, [], dest)
         | _ -> [%craise] ctx.span "Unreachable")
     | S.Unop (E.Cast kind) -> begin
         let arg_ty =
@@ -635,7 +672,7 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
         let effect_info = { can_fail; can_diverge = false; is_rec = false } in
         let ctx, dest = fresh_var_for_symbolic_value call.dest ctx in
         let dest = mk_tpat_from_fvar dest_mplace dest in
-        (ctx, Unop (Cast kind), effect_info, args, [], dest)
+        (ctx, `Named (Unop (Cast kind)), effect_info, args, [], dest)
       end
     | S.Unop (E.VTableLookup _) ->
         (* We shouldn't get there: the interpreter fails on vtable lookups *)
@@ -707,16 +744,21 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
                   Shr (om, ty0, ty1)
               | Expressions.Cmp -> Cmp (get_single_int_ty ())
             in
-            (ctx, Binop binop, effect_info, args, [], dest)
+            (ctx, `Named (Binop binop), effect_info, args, [], dest)
         | _ -> [%craise] ctx.span "Unreachable")
   in
-  let func = { id = FunOrOp fun_id; generics } in
   let input_tys = (List.map (fun (x : texpr) -> x.ty)) args in
   let ret_ty =
     if effect_info.can_fail then mk_result_ty dest_v.ty else dest_v.ty
   in
   let func_ty = mk_arrows input_tys ret_ty in
-  let func = { e = Qualif func; ty = func_ty } in
+  let func =
+    match callee with
+    | `Named id -> { e = Qualif { id = FunOrOp id; generics }; ty = func_ty }
+    | `Pointer (ptr : texpr) ->
+        [%sanity_check] ctx.span (ptr.ty = func_ty);
+        ptr
+  in
   let call_e = [%add_loc] mk_apps ctx.span func args in
   (* This is a **hack** for [Box::new]: introduce backward functions
      which are the identity if we instantiated [Box::new] with types
@@ -728,7 +770,7 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
   *)
   let ctx, call_e =
     match call.call_id with
-    | S.Fun (Fun fid, _)
+    | S.Fun (S.Direct (Fun fid), _)
       when (Charon.GAstUtils.FunDecls.find fid ctx.fun_ctx.llbc_fun_decls)
              .item_meta
              .diagnostic_item = Some "box_new" ->
@@ -764,7 +806,7 @@ and translate_function_call_aux (call : S.call) (e : S.expr) (ctx : bs_ctx) :
   *)
   let call_e =
     match call.call_id with
-    | S.Fun (Fun fid, _)
+    | S.Fun (S.Direct (Fun fid), _)
       when List.exists
              (TypesUtils.ty_has_mut_borrows ctx.type_ctx.type_infos)
              call.generics.types -> (
